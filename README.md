@@ -37,10 +37,6 @@ currency: with `PAYMENT=usdtest` (default) fund it with USDTEST (`~$12.49` for a
 ## Run
 
 ```bash
-# dry run first — does everything except the on-chain payment
-DRY_RUN=true node register.mjs myname.com
-
-# real registration
 node register.mjs myname.com           # 1 year (default)
 node register.mjs myname.com 2         # 2 years
 PAYMENT=native node register.mjs myname.com
@@ -70,6 +66,6 @@ You can also set `DOMAIN` / `YEARS` in `.env` and run `node register.mjs`.
 - **The voucher is the source of truth** for what to pay: its `token` (zero address
   ⇒ native ETH) and `amount` (token base units) drive the on-chain call. USDTEST
   `amount` maps 1:1 to the USD price (e.g. `$12.49` → `12493989`).
-- **Voucher expiry** is ~24h; the script aborts if expired — just re-run.
+- **Voucher expiry** is ~24h; if it lapses the on-chain `pay` reverts — just re-run.
 - This script performs real on-chain transactions on devnet. The contact data is
   placeholder; supply real `REGISTRANT_*` values for anything beyond testing.
