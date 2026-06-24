@@ -1,19 +1,20 @@
 {
-  "name": "doma-register",
+  "name": "doma-register-example",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Standalone script to register a domain via Doma Protocol (devnet)",
+  "description": "Standalone example: register a domain via Doma Protocol (devnet)",
   "bin": {
-    "doma-register": "register.mjs"
+    "doma-register-example": "register.mjs"
   },
   "scripts": {
     "register": "node register.mjs"
   },
   "dependencies": {
+    "graphql-request": "^7.2.0",
     "viem": "^2.52.2"
   },
   "engines": {
-    "node": ">=20.11"
+    "node": ">=20.12"
   }
 }

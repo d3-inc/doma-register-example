@@ -3,7 +3,7 @@
  * Standalone Doma Protocol domain registration (devnet).
  *
  * Mirrors the doma-app launchpad "search -> register" flow, but as a plain
- * Node.js script with no monorepo dependencies. Only external dep: `viem`.
+ * Node.js script with no monorepo dependencies. Deps: `viem`, `graphql-request`.
  *
  * Flow:
  *   1. availableDomains(name)            -> is the name available + USD price
@@ -23,8 +23,7 @@
  * Env (see .env.example). The script auto-loads ./.env if present.
  */
 
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { GraphQLClient, gql } from 'graphql-request';
 import {
   createPublicClient,
   createWalletClient,
@@ -39,28 +38,10 @@ import {
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 
-// ---------------------------------------------------------------------------
-// Minimal .env loader (no dependency). Run `node --env-file=.env ...` instead
-// if you prefer; this is just a convenience so `node register.mjs` works.
-// ---------------------------------------------------------------------------
-function loadDotEnv() {
-  try {
-    const raw = readFileSync(join(import.meta.dirname, '.env'), 'utf8');
-    for (const line of raw.split('\n')) {
-      const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/i);
-      if (!m) continue;
-      const key = m[1];
-      let val = m[2].trim();
-      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-        val = val.slice(1, -1);
-      }
-      if (process.env[key] === undefined) process.env[key] = val;
-    }
-  } catch {
-    /* no .env file — rely on real env */
-  }
-}
-loadDotEnv();
+// Load ./.env (Node 20.12+). Ignored if absent — e.g. when env is passed inline.
+try {
+  process.loadEnvFile();
+} catch {}
 
 // ---------------------------------------------------------------------------
 // Config (devnet defaults; override via env / .env)
@@ -128,33 +109,16 @@ const fail = (msg) => {
   process.exit(1);
 };
 
-async function gql(query, variables) {
-  const res = await fetch(CONFIG.apiUrl, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'api-key': CONFIG.apiKey },
-    body: JSON.stringify({ query, variables }),
-  });
-  const text = await res.text();
-  let body;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    throw new Error(`Non-JSON response (HTTP ${res.status}): ${text.slice(0, 300)}`);
-  }
-  if (body.errors?.length) {
-    const e = body.errors[0];
-    const trace = e.extensions?.traceId ? ` [traceId: ${e.extensions.traceId}]` : '';
-    throw new Error(`${e.message}${trace}`);
-  }
-  return body.data;
-}
+// GraphQL client — sends the `api-key` header on every request and returns the
+// `data` object directly (throws a ClientError, with traceId, on GraphQL errors).
+const client = new GraphQLClient(CONFIG.apiUrl, { headers: { 'api-key': CONFIG.apiKey } });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------------------------------------------------------------------------
 // GraphQL operations
 // ---------------------------------------------------------------------------
-const Q_AVAILABLE = /* GraphQL */ `
+const Q_AVAILABLE = gql`
   query AvailableDomains($name: String!) {
     availableDomains(name: $name, take: 20) {
       items { fullName tld status price eoi }
@@ -162,7 +126,7 @@ const Q_AVAILABLE = /* GraphQL */ `
   }
 `;
 
-const Q_PRICING = /* GraphQL */ `
+const Q_PRICING = gql`
   query DomainPricing($domains: [String!]!, $operation: QuoteOperation) {
     domainPricing(domains: $domains, operation: $operation) {
       fullName
@@ -173,7 +137,7 @@ const Q_PRICING = /* GraphQL */ `
   }
 `;
 
-const M_UPLOAD_CONTACT = /* GraphQL */ `
+const M_UPLOAD_CONTACT = gql`
   mutation UploadVerifiedRegistrantContacts(
     $contact: RegistrantContactInput!
     $networkId: String!
@@ -189,7 +153,7 @@ const M_UPLOAD_CONTACT = /* GraphQL */ `
   }
 `;
 
-const M_CREATE_ORDER = /* GraphQL */ `
+const M_CREATE_ORDER = gql`
   mutation CreateOrder($input: CreateOrderInput!) {
     createOrder(input: $input) {
       __typename
@@ -210,7 +174,7 @@ const M_CREATE_ORDER = /* GraphQL */ `
   }
 `;
 
-const Q_ORDER = /* GraphQL */ `
+const Q_ORDER = gql`
   query Order($orderId: String!) {
     order(orderId: $orderId) {
       orderId status payer txHash
@@ -222,19 +186,10 @@ const Q_ORDER = /* GraphQL */ `
 // ---------------------------------------------------------------------------
 // Steps
 // ---------------------------------------------------------------------------
-function validateConfig() {
-  if (!CONFIG.domain || !CONFIG.domain.includes('.')) {
-    fail('Provide a domain to register: `node register.mjs example.com [years]`');
-  }
-  if (!CONFIG.apiKey) fail('DOMA_API_KEY is required (needs SUBGRAPH + VERIFIED_CONTACTS_UPLOAD perms).');
-  if (!CONFIG.privateKey) fail('PRIVATE_KEY is required (the buyer/payer wallet).');
-  if (!['usdtest', 'native'].includes(CONFIG.payment)) fail(`PAYMENT must be 'usdtest' or 'native' (got '${CONFIG.payment}').`);
-}
-
 async function checkAvailability() {
   step(1, `Checking availability of ${CONFIG.domain}`);
   const sld = CONFIG.domain.split('.')[0];
-  const data = await gql(Q_AVAILABLE, { name: sld });
+  const data = await client.request(Q_AVAILABLE, { name: sld });
   const match = data.availableDomains.items.find((d) => d.fullName.toLowerCase() === CONFIG.domain);
   if (!match) {
     const sample = data.availableDomains.items.map((d) => `${d.fullName} (${d.status})`).slice(0, 6).join(', ');
@@ -249,7 +204,7 @@ async function checkAvailability() {
 async function fetchPricing() {
   step(2, `Fetching registration pricing`);
   try {
-    const data = await gql(Q_PRICING, { domains: [CONFIG.domain], operation: 'REGISTRATION' });
+    const data = await client.request(Q_PRICING, { domains: [CONFIG.domain], operation: 'REGISTRATION' });
     const row = data.domainPricing?.[0];
     if (!row) return null;
     if (row.status !== 'AVAILABLE') info(`pricing status: ${row.status}${row.unavailableReason ? ` (${row.unavailableReason})` : ''}`);
@@ -277,7 +232,7 @@ async function fetchPricing() {
 
 async function uploadContact() {
   step(3, `Uploading registrant (WHOIS) contact`);
-  const data = await gql(M_UPLOAD_CONTACT, {
+  const data = await client.request(M_UPLOAD_CONTACT, {
     contact: CONTACT,
     networkId: NETWORK_ID,
     registrarIanaId: CONFIG.registrarIanaId,
@@ -299,7 +254,7 @@ async function createOrder(registrantHandle, buyerAddress) {
   };
   if (CONFIG.payment === 'usdtest') input.selectedPaymentTokenAddress = CONFIG.usdtestAddress;
 
-  const data = await gql(M_CREATE_ORDER, { input });
+  const data = await client.request(M_CREATE_ORDER, { input });
   const r = data.createOrder;
   if (r.__typename === 'CreateOrderValidationError') {
     const msgs = r.errors.map((e) => `${e.domain}: ${e.reason}`).join('; ');
@@ -332,13 +287,6 @@ async function payOnChain(order, clients) {
   const { account, publicClient, walletClient } = clients;
   const voucher = JSON.parse(order.voucher);
 
-  // Verify the voucher matches our wallet and is not expired.
-  if (getAddress(voucher.buyer) !== account.address) {
-    fail(`Voucher buyer ${voucher.buyer} != wallet ${account.address}. Set the buyer wallet correctly.`);
-  }
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (Number(voucher.voucherExpiration) <= nowSec) fail('Voucher already expired; create a fresh order.');
-
   const paymentContract = getAddress(order.paymentContractAddress || CONFIG.paymentContractFallback);
   const token = getAddress(voucher.token);
   const amount = BigInt(voucher.amount);
@@ -353,23 +301,10 @@ async function payOnChain(order, clients) {
     orderId: voucher.orderId,
   };
 
-  // --- Preflight: gas balance ---
-  const ethBalance = await publicClient.getBalance({ address: account.address });
   info(`wallet ${account.address}`);
-  info(`ETH balance: ${formatEther(ethBalance)} ETH`);
-  if (ethBalance === 0n) {
-    fail(`Wallet has 0 ETH — needs devnet ETH for gas${isNative ? ' and payment' : ''}. Fund it on chain ${CONFIG.chainId}.`);
-  }
-  if (isNative && ethBalance < amount) {
-    fail(`Need ${formatEther(amount)} ETH for payment + gas; have ${formatEther(ethBalance)} ETH.`);
-  }
 
-  // --- ERC20 path: approve ---
+  // --- ERC20 path: approve the Marketplace to pull `amount` ---
   if (!isNative) {
-    const bal = await publicClient.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf', args: [account.address] });
-    info(`USDTEST balance: ${formatUnits(bal, 6)}`);
-    if (bal < amount) fail(`Insufficient USDTEST: need ${formatUnits(amount, 6)}, have ${formatUnits(bal, 6)}. Fund the wallet, then re-run.`);
-
     const allowance = await publicClient.readContract({
       address: token, abi: erc20Abi, functionName: 'allowance', args: [account.address, paymentContract],
     });
@@ -409,7 +344,7 @@ async function pollOrder(orderId) {
   const deadline = Date.now() + CONFIG.pollTimeoutMs;
   let last = '';
   while (Date.now() < deadline) {
-    const { order } = await gql(Q_ORDER, { orderId });
+    const { order } = await client.request(Q_ORDER, { orderId });
     const itemStatuses = order.items.map((i) => `${i.sld}.${i.tld}:${i.status}`).join(', ');
     const line = `${order.status} [${itemStatuses}]`;
     if (line !== last) {
@@ -434,11 +369,11 @@ async function pollOrder(orderId) {
 // Main
 // ---------------------------------------------------------------------------
 async function main() {
-  validateConfig();
+  if (!CONFIG.domain) fail('Usage: node register.mjs <domain.com> [years]');
   log(`\x1b[1mDoma domain registration\x1b[0m — ${CONFIG.domain} (${CONFIG.years}yr) on ${NETWORK_ID}`);
   log(`API: ${CONFIG.apiUrl} | RPC: ${CONFIG.rpcUrl} | pay: ${CONFIG.payment}${CONFIG.dryRun ? ' | DRY_RUN' : ''}`);
 
-  const account = privateKeyToAccount(CONFIG.privateKey.startsWith('0x') ? CONFIG.privateKey : `0x${CONFIG.privateKey}`);
+  const { account, publicClient, walletClient } = buildClients();
 
   await checkAvailability();
   await fetchPricing();
@@ -453,8 +388,7 @@ async function main() {
     return;
   }
 
-  const clients = buildClients();
-  await payOnChain(order, clients);
+  await payOnChain(order, { account, publicClient, walletClient });
   await pollOrder(order.orderId);
 
   log(`\nDone. View the name: ${CONFIG.explorer}`);

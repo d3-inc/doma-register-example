@@ -2,7 +2,8 @@
 
 A standalone Node.js script that registers a domain through the **Doma Protocol**
 on **devnet**, replicating the launchpad's _search → register_ flow with no
-monorepo dependencies. Only external package: [`viem`](https://viem.sh).
+monorepo dependencies. Dependencies: [`viem`](https://viem.sh) (chain calls) +
+[`graphql-request`](https://github.com/graffle-js/graphql-request) (API calls).
 
 ## What it does
 
