@@ -1,0 +1,19 @@
+{
+  "name": "doma-register",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone script to register a domain via Doma Protocol (devnet)",
+  "bin": {
+    "doma-register": "register.mjs"
+  },
+  "scripts": {
+    "register": "node register.mjs"
+  },
+  "dependencies": {
+    "viem": "^2.52.2"
+  },
+  "engines": {
+    "node": ">=20.11"
+  }
+}
