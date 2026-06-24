@@ -8,7 +8,7 @@
  * Flow:
  *   1. availableDomains(name)               -> available? + USD price
  *   2. domainPricing(domains, REGISTRATION) -> registrar + price + term limits
- *   3. uploadVerifiedRegistrantContacts     -> registrantHandle (WHOIS contact)
+ *   3. email verification -> uploadRegistrantContacts -> registrantHandle
  *   4. createOrder(...)                      -> backend-signed payment voucher
  *   5. Marketplace.pay(voucher, signature)  -> pay on-chain (native ETH or USDTEST)
  *   6. poll order(orderId)                  -> VOUCHER_SIGNED -> PAID -> COMPLETED
@@ -19,6 +19,7 @@
  *   node register.mjs <domain.com> [years]
  */
 
+import { createInterface } from 'node:readline/promises';
 import { GraphQLClient, gql } from 'graphql-request';
 import {
   createPublicClient,
@@ -101,9 +102,31 @@ const Q_PRICING = gql`
   }
 `;
 
+const M_INIT_EMAIL = gql`
+  mutation InitEmail($email: String!) {
+    initiateEmailVerification(email: $email)
+  }
+`;
+
+const M_COMPLETE_EMAIL = gql`
+  mutation CompleteEmail($email: String!, $code: String!) {
+    completeEmailVerification(email: $email, code: $code)
+  }
+`;
+
 const M_UPLOAD_CONTACT = gql`
-  mutation UploadContact($contact: RegistrantContactInput!, $networkId: String!, $registrarIanaId: Int!) {
-    uploadVerifiedRegistrantContacts(contact: $contact, networkId: $networkId, registrarIanaId: $registrarIanaId) {
+  mutation UploadContact(
+    $contact: RegistrantContactInput!
+    $emailVerificationProof: String!
+    $networkId: String!
+    $registrarIanaId: Int!
+  ) {
+    uploadRegistrantContacts(
+      contact: $contact
+      emailVerificationProof: $emailVerificationProof
+      networkId: $networkId
+      registrarIanaId: $registrarIanaId
+    ) {
       proofOfContactsVoucher { registrantHandle }
     }
   }
@@ -150,13 +173,27 @@ async function resolveYears() {
 }
 
 async function uploadContact() {
-  const { uploadVerifiedRegistrantContacts } = await client.request(M_UPLOAD_CONTACT, {
+  // ICANN registration needs a verified WHOIS contact. Verify the email, then
+  // upload the contact with the returned proof to get a registrantHandle.
+  await client.request(M_INIT_EMAIL, { email: CONTACT.email });
+  log(`3. verification code emailed to ${CONTACT.email}`);
+
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const code = (await rl.question('   enter the code: ')).trim();
+  rl.close();
+
+  const { completeEmailVerification: proof } = await client.request(M_COMPLETE_EMAIL, {
+    email: CONTACT.email,
+    code,
+  });
+  const { uploadRegistrantContacts } = await client.request(M_UPLOAD_CONTACT, {
     contact: CONTACT,
+    emailVerificationProof: proof,
     networkId: NETWORK_ID,
     registrarIanaId: CONFIG.registrarIanaId,
   });
-  const handle = uploadVerifiedRegistrantContacts.proofOfContactsVoucher.registrantHandle;
-  log(`3. registrant contact uploaded (handle ${handle})`);
+  const handle = uploadRegistrantContacts.proofOfContactsVoucher.registrantHandle;
+  log(`   contact verified (handle ${handle})`);
   return handle;
 }
 
