@@ -20,6 +20,10 @@ Registration is split into an **off-chain** half (the Doma GraphQL API) and an *
 You never sign EIP-712 data yourself. Doma signs the payment voucher; your wallet only submits the on-chain payment. The voucher returned by `createOrder` is the source of truth for what to pay (token + amount) and where (`paymentContractAddress`).
 {% endhint %}
 
+{% hint style="success" %}
+**Full example.** A complete, runnable Node.js implementation of this guide — `viem` + `graphql-request`, single file — is on GitHub: [**doma-register-example**](https://github.com/d3-inc/doma-register-example).
+{% endhint %}
+
 ## Prerequisites
 
 * **An API key** — create one at [app.doma.xyz/account/developers](https://app.doma.xyz/account/developers) and send it in the `Api-Key` header on every request.
@@ -287,6 +291,7 @@ Swap the endpoint, chain, RPC, and your API key to the mainnet values in [Networ
 
 ## Reference
 
+* [Reference implementation: doma-register-example](https://github.com/d3-inc/doma-register-example)
 * [Authentication and Rate Limits](authentication-and-rate-limits.md)
 * [Doma Network Information](doma-network-information.md)
 * [Doma Smart Contracts API](doma-smart-contracts-api.md)
