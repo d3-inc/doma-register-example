@@ -42,7 +42,7 @@ try {
 // --- Config (devnet defaults; override via env / .env) ----------------------
 const env = process.env;
 const CONFIG = {
-  apiUrl: env.DOMA_API_URL || 'https://api-devnet.doma.xyz/graphql',
+  apiUrl: env.DOMA_API_URL || 'https://api-testnet.doma.xyz/graphql',
   apiKey: env.DOMA_API_KEY || '',
   rpcUrl: env.DOMA_RPC_URL || 'https://rpc-testnet.doma.xyz',
   chainId: Number(env.DOMA_CHAIN_ID || 97476),

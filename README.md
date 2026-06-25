@@ -72,6 +72,6 @@ Everything has a testnet default; override any of these in `.env` (full list in
 | `DOMAIN` / `YEARS` | — / `1` | alternative to passing them as arguments |
 | `REGISTRANT_*` | placeholder | other WHOIS contact fields (name, address, phone) |
 
-It connects to Doma testnet (`https://api-devnet.doma.xyz`, chain `97476`) out of
+It connects to Doma testnet (`https://api-testnet.doma.xyz`, chain `97476`) out of
 the box. Registrations are real on testnet, so the domain is actually registered to
 your wallet.
