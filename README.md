@@ -1,9 +1,9 @@
 # doma-register-example
 
-A small Node.js script that registers a domain on the **Doma Protocol** testnet.
-Give it a domain name and a funded wallet — it checks availability, pays, and
-registers, printing each step along the way. Everything is in one file,
-[`register.mjs`](register.mjs).
+A small Node.js script that registers and renews domains on the **Doma Protocol**
+testnet. Give it a domain name and a funded wallet — it checks availability, pays,
+and registers (or renews), printing each step along the way. Everything is in one
+file, [`register.mjs`](register.mjs).
 
 It's the runnable companion to the **[Domain Registration guide](https://docs.doma.xyz/api-reference/domain-registration)**, which walks through each step (and both contact-upload options) in detail.
 
@@ -69,6 +69,29 @@ With the default email path, output looks like:
    approved — https://explorer-testnet.doma.xyz/tx/0x1acd…
 5. paid — https://explorer-testnet.doma.xyz/tx/0x32ff…
 6. finalizing…
+   COMPLETED
+
+Done 🎉
+```
+
+### Renewing a domain
+
+Renewals skip availability and contact verification, and **you don't have to own
+the name** — anyone can pay to extend a registration:
+
+```bash
+node register.mjs renew myname.com       # renew for 1 year
+node register.mjs renew myname.com 2     # renew for 2 years
+```
+
+Output:
+
+```
+1. Interstellar: $12.49/yr × 1yr (renew)
+2. order 1:c938…ed1 — pay 12.49 USDTEST
+   approved — https://explorer-testnet.doma.xyz/tx/0x2b2d…
+3. paid — https://explorer-testnet.doma.xyz/tx/0x16e8…
+4. finalizing…
    COMPLETED
 
 Done 🎉

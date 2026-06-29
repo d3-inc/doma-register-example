@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * Standalone Doma Protocol domain registration (devnet/testnet).
+ * Standalone Doma Protocol domain registration + renewal (devnet/testnet).
  *
- * Mirrors the doma-app launchpad "search -> register" flow as a plain Node.js
- * script. Deps: `viem` (chain calls), `graphql-request` (API calls).
+ * Mirrors the doma-app "search -> register" flow as a plain Node.js script.
+ * Deps: `viem` (chain calls), `graphql-request` (API calls).
  *
- * Flow:
+ * Register flow:
  *   1. availableDomains(name)               -> available? + USD price
  *   2. domainPricing(domains, REGISTRATION) -> registrar + price + term limits
  *   3. contact upload -> registrantHandle
@@ -15,10 +15,17 @@
  *   5. Marketplace.pay(voucher, signature)  -> pay on-chain (native ETH or USDTEST)
  *   6. poll order(orderId)                  -> VOUCHER_SIGNED -> PAID -> COMPLETED
  *
+ * Renew flow (no contact needed; you don't have to own the name to pay to renew):
+ *   1. domainPricing(domains, RENEWAL)      -> registrar + renewal price
+ *   2. createOrder(type: RENEWAL)           -> backend-signed payment voucher
+ *   3. Marketplace.pay(voucher, signature)  -> pay on-chain
+ *   4. poll order(orderId)                  -> VOUCHER_SIGNED -> PAID -> COMPLETED
+ *
  * Usage:
  *   cp .env.example .env   # set DOMA_API_KEY + PRIVATE_KEY
  *   npm install
- *   node register.mjs <domain.com> [years]
+ *   node register.mjs <domain.com> [years]          # register (default)
+ *   node register.mjs renew <domain.com> [years]    # renew
  */
 
 import { createInterface } from 'node:readline/promises';
@@ -43,6 +50,13 @@ try {
 
 // --- Config (devnet defaults; override via env / .env) ----------------------
 const env = process.env;
+
+// CLI: `node register.mjs [register|renew] <domain.com> [years]` (default register).
+const ARGV = process.argv.slice(2);
+const operation = ['register', 'renew'].includes((ARGV[0] || '').toLowerCase())
+  ? ARGV.shift().toLowerCase()
+  : 'register';
+
 const CONFIG = {
   apiUrl: env.DOMA_API_URL || 'https://api-testnet.doma.xyz/graphql',
   apiKey: env.DOMA_API_KEY || '',
@@ -51,8 +65,10 @@ const CONFIG = {
   explorer: env.DOMA_EXPLORER || 'https://explorer-testnet.doma.xyz',
   privateKey: env.PRIVATE_KEY || '',
   registrarIanaId: Number(env.REGISTRAR_IANA_ID || 3784),
-  domain: (process.argv[2] || env.DOMAIN || '').trim().toLowerCase(),
-  years: Number(env.YEARS || process.argv[3] || 1),
+  operation, // 'register' | 'renew'
+  orderType: operation === 'renew' ? 'RENEWAL' : 'REGISTRATION',
+  domain: (ARGV[0] || env.DOMAIN || '').trim().toLowerCase(),
+  years: Number(env.YEARS || ARGV[1] || 1),
   // 'usdtest' (mock USDC, amount == USD price) or 'native' (ETH)
   payment: (env.PAYMENT || 'usdtest').toLowerCase(),
   usdtestAddress: getAddress(env.USDTEST_ADDRESS || '0x8725f6FDF6E240C303B4e7A60AD13267Fa04d55C'),
@@ -84,6 +100,8 @@ const MARKETPLACE_ABI = parseAbi([
 
 const client = new GraphQLClient(CONFIG.apiUrl, { headers: { 'api-key': CONFIG.apiKey } });
 const log = console.log;
+let stepNum = 0;
+const step = (msg) => log(`${++stepNum}. ${msg}`); // numbers the top-level steps in order
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const fail = (msg) => {
   console.error(`Error: ${msg}`);
@@ -102,7 +120,7 @@ const Q_AVAILABLE = gql`
 const Q_PRICING = gql`
   query DomainPricing($domains: [String!]!, $operation: QuoteOperation) {
     domainPricing(domains: $domains, operation: $operation) {
-      registrars { registrarIanaId registrarName available minYears maxYears registerPrice }
+      registrars { registrarIanaId registrarName available minYears maxYears registerPrice renewalPrice }
     }
   }
 `;
@@ -180,19 +198,25 @@ async function checkAvailability() {
   const match = availableDomains.items.find((d) => d.fullName.toLowerCase() === CONFIG.domain);
   if (!match) fail(`${CONFIG.domain} was not returned by availableDomains`);
   if (match.status !== 'AVAILABLE') fail(`${CONFIG.domain} is not available (${match.status})`);
-  log(`1. ${CONFIG.domain} is available — $${match.price}`);
+  step(`${CONFIG.domain} is available — $${match.price}`);
 }
 
-async function resolveYears() {
+async function resolvePricing() {
+  // Same query for both operations; RENEWAL works on an already-registered name
+  // (availableDomains won't list it), REGISTRATION on an available one.
   const { domainPricing } = await client.request(Q_PRICING, {
     domains: [CONFIG.domain],
-    operation: 'REGISTRATION',
+    operation: CONFIG.orderType,
   });
   const registrars = domainPricing?.[0]?.registrars ?? [];
-  const reg = registrars.find((r) => r.registrarIanaId === CONFIG.registrarIanaId) || registrars.find((r) => r.available);
-  if (!reg) return;
+  const reg =
+    registrars.find((r) => r.registrarIanaId === CONFIG.registrarIanaId && r.available) ||
+    registrars.find((r) => r.available);
+  if (!reg) fail(`${CONFIG.domain} is not ${CONFIG.operation === 'renew' ? 'renewable' : 'available'} via any registrar`);
+  CONFIG.registrarIanaId = reg.registrarIanaId;
   CONFIG.years = Math.min(Math.max(CONFIG.years, reg.minYears), reg.maxYears);
-  log(`2. ${reg.registrarName}: $${reg.registerPrice}/yr × ${CONFIG.years}yr`);
+  const price = CONFIG.operation === 'renew' ? reg.renewalPrice : reg.registerPrice;
+  step(`${reg.registrarName}: $${price}/yr × ${CONFIG.years}yr (${CONFIG.operation})`);
 }
 
 async function uploadContact() {
@@ -207,14 +231,14 @@ async function uploadContact() {
       registrarIanaId: CONFIG.registrarIanaId,
     });
     const handle = uploadVerifiedRegistrantContacts.proofOfContactsVoucher.registrantHandle;
-    log(`3. contact uploaded as pre-verified (handle ${handle})`);
+    step(`contact uploaded as pre-verified (handle ${handle})`);
     return handle;
   }
 
   // Option A — standard key: Doma verifies the email. Send a code, then upload
   // the contact with the returned proof to get a registrantHandle.
   await client.request(M_INIT_EMAIL, { email: CONTACT.email });
-  log(`3. verification code emailed to ${CONTACT.email}`);
+  step(`verification code emailed to ${CONTACT.email}`);
 
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   const code = (await rl.question('   enter the code: ')).trim();
@@ -238,11 +262,12 @@ async function uploadContact() {
 async function createOrder(registrantHandle, buyer) {
   const input = {
     buyer: `${NETWORK_ID}:${buyer}`,
-    domains: [{ domain: CONFIG.domain, type: 'REGISTRATION', years: CONFIG.years }],
+    domains: [{ domain: CONFIG.domain, type: CONFIG.orderType, years: CONFIG.years }],
     registrarIanaId: CONFIG.registrarIanaId,
-    registrantHandle,
     selectedPaymentNetworkId: NETWORK_ID,
   };
+  // Registrations/transfers need a registrant handle; renewals don't.
+  if (registrantHandle) input.registrantHandle = registrantHandle;
   if (CONFIG.payment === 'usdtest') input.selectedPaymentTokenAddress = CONFIG.usdtestAddress;
 
   const { createOrder: order } = await client.request(M_CREATE_ORDER, { input });
@@ -254,7 +279,7 @@ async function createOrder(registrantHandle, buyer) {
   const amount = isNative
     ? `${formatEther(BigInt(voucher.amount))} ETH`
     : `${formatUnits(BigInt(voucher.amount), 6)} USDTEST`;
-  log(`4. order ${order.orderId} — pay ${amount}`);
+  step(`order ${order.orderId} — pay ${amount}`);
   return order;
 }
 
@@ -293,11 +318,11 @@ async function pay(order, { account, publicClient, walletClient }) {
     args: [voucherStruct, order.signature],
     value: isNative ? amount : 0n,
   });
-  log(`5. paid — ${CONFIG.explorer}/tx/${hash}`);
+  step(`paid — ${CONFIG.explorer}/tx/${hash}`);
 }
 
 async function pollOrder(orderId) {
-  log(`6. finalizing…`);
+  step(`finalizing…`);
   const deadline = Date.now() + POLL_TIMEOUT_MS;
   let last = '';
   while (Date.now() < deadline) {
@@ -318,7 +343,7 @@ async function pollOrder(orderId) {
 
 // --- Main -------------------------------------------------------------------
 async function main() {
-  if (!CONFIG.domain) fail('usage: node register.mjs <domain.com> [years]');
+  if (!CONFIG.domain) fail('usage: node register.mjs [register|renew] <domain.com> [years]');
 
   const account = privateKeyToAccount(
     CONFIG.privateKey.startsWith('0x') ? CONFIG.privateKey : `0x${CONFIG.privateKey}`
@@ -332,10 +357,21 @@ async function main() {
   const publicClient = createPublicClient({ chain, transport: http(CONFIG.rpcUrl) });
   const walletClient = createWalletClient({ account, chain, transport: http(CONFIG.rpcUrl) });
 
-  log(`Registering ${CONFIG.domain} (${CONFIG.years}yr) on ${NETWORK_ID} as ${account.address}, paying with ${CONFIG.payment}\n`);
+  const verb = CONFIG.operation === 'renew' ? 'Renewing' : 'Registering';
+  log(`${verb} ${CONFIG.domain} (${CONFIG.years}yr) on ${NETWORK_ID} as ${account.address}, paying with ${CONFIG.payment}\n`);
+
+  // Renewals skip availability + contact: the name is already registered and its
+  // registrant on file is unchanged, so no registrantHandle is needed.
+  if (CONFIG.operation === 'renew') {
+    await resolvePricing();
+    const order = await createOrder(null, account.address);
+    await pay(order, { account, publicClient, walletClient });
+    await pollOrder(order.orderId);
+    return;
+  }
 
   await checkAvailability();
-  await resolveYears();
+  await resolvePricing();
   const handle = await uploadContact();
   const order = await createOrder(handle, account.address);
   await pay(order, { account, publicClient, walletClient });

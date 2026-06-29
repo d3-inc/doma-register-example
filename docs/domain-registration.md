@@ -339,6 +339,56 @@ query Order($orderId: String!) {
 
 When `status` is `COMPLETED`, the name token has been minted to the `buyer` wallet. You can view it on the [block explorer](https://explorer-testnet.doma.xyz) or query it via the [Doma Multi-Chain Subgraph](doma-multi-chain-subgraph.md).
 
+## Renewing a domain
+
+Renewing an existing name reuses the same **order → pay → track** machinery, with two simplifications:
+
+* **No contact step.** The registrant on file at the registry is unchanged, so renewals need no email verification and no `registrantHandle`.
+* **No availability search.** The name is already registered, so skip `availableDomains` and price it directly with a `RENEWAL` quote.
+
+{% hint style="info" %}
+You don't have to own the name to renew it — anyone can pay to extend a registration. The buyer wallet is just the payer; the renewal extends the existing registration without changing its registrant.
+{% endhint %}
+
+### 1. Get the renewal quote
+
+```graphql
+query RenewalPricing($domains: [String!]!) {
+  domainPricing(domains: $domains, operation: RENEWAL) {
+    fullName
+    registrars {
+      registrarIanaId
+      available        # true if the name can be renewed
+      minYears
+      maxYears
+      renewalPrice     # USD / year
+    }
+  }
+}
+```
+
+### 2. Create the order
+
+Identical to [Step 3](#step-3-create-the-order), but set the item `type` to `RENEWAL` and omit `registrantHandle`:
+
+```json
+{
+  "input": {
+    "buyer": "eip155:97476:0xYourWalletAddress",
+    "domains": [{ "domain": "myname.com", "type": "RENEWAL", "years": 1 }],
+    "registrarIanaId": 3784,
+    "selectedPaymentNetworkId": "eip155:97476",
+    "selectedPaymentTokenAddress": "0x8725f6FDF6E240C303B4e7A60AD13267Fa04d55C"
+  }
+}
+```
+
+Choose `years` within the registrar's `minYears`–`maxYears` (some TLDs enforce a minimum renewal term).
+
+### 3. Pay and track
+
+Pay the returned voucher and poll the order exactly as in [Step 4](#step-4-pay-on-chain) and [Step 5](#step-5-track-the-order-to-completion). When the order reaches `COMPLETED`, the name's expiry has been extended.
+
 ## Going to mainnet
 
 Swap the endpoint, chain, RPC, and your API key to the mainnet values in [Network details](#network-details), fund the wallet with real ETH/USDC, and use a registrant contact you control. Everything else is identical.
