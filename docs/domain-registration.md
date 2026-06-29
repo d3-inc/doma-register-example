@@ -11,7 +11,7 @@ This guide walks through registering a **brand-new domain** as a tokenized name 
 Registration is split into an **off-chain** half (the Doma GraphQL API) and an **on-chain** half (the Marketplace payment contract), tied together by a backend-signed *payment voucher*:
 
 1. **Search & price** the name (`availableDomains`, `domainPricing`).
-2. **Verify the registrant email** and **upload the contact** to get a `registrantHandle` (ICANN requires WHOIS contact details).
+2. **Get a `registrantHandle`** by uploading WHOIS contact details — either through Doma's email verification or, with a privileged key, a pre-verified upload (ICANN requires verified WHOIS contacts).
 3. **Create an order** (`createOrder`) — Doma prices it and returns a **signed payment voucher**.
 4. **Pay on-chain** by calling `pay(voucher, signature)` on the Marketplace contract.
 5. **Track the order** until it completes and the name token is minted to your wallet.
@@ -21,14 +21,14 @@ You never sign EIP-712 data yourself. Doma signs the payment voucher; your walle
 {% endhint %}
 
 {% hint style="success" %}
-**Full example.** A complete, runnable Node.js implementation of this guide — `viem` + `graphql-request`, single file — is on GitHub: [**doma-register-example**](https://github.com/d3-inc/doma-register-example).
+**Full example.** A complete, runnable Node.js implementation of this guide — `viem` + `graphql-request`, single file — is on GitHub: [**doma-register-example**](https://github.com/d3-inc/doma-register-example). It uses the email-verification path ([Option A](#option-a-email-verification-standard-key)).
 {% endhint %}
 
 ## Prerequisites
 
-* **An API key** — create one at [app.doma.xyz/account/developers](https://app.doma.xyz/account/developers) and send it in the `Api-Key` header on every request.
+* **An API key** — create a testnet key at [app-testnet.doma.xyz/account/developers](https://app-testnet.doma.xyz/account/developers) (or a mainnet key at [app.doma.xyz/account/developers](https://app.doma.xyz/account/developers)) and send it in the `Api-Key` header on every request.
 * **A funded EVM wallet** — it receives the name token and pays. Fund it with a little native ETH for gas, plus the registration fee in your chosen payment currency (USDC or native ETH).
-* **An email address you can access** — registration sends a verification code to it.
+* **An email address you can access** *(Option A only)* — Doma emails a verification code to the registrant. Not needed if you use a privileged key for pre-verified uploads ([Option B](#option-b-pre-verified-upload-privileged-key)).
 
 ### Network details
 
@@ -93,9 +93,24 @@ query DomainPricing($domains: [String!]!, $operation: QuoteOperation) {
 
 Call it with `operation: REGISTRATION`. Pick a `registrarIanaId` from the returned `registrars` and choose a term between `minYears` and `maxYears`.
 
-## Step 2 — Verify the registrant's email
+## Step 2 — Verify contact details and get a registrant handle
 
-ICANN registration requires verified WHOIS contact details. First send a verification code to the registrant's email:
+ICANN requires verified WHOIS contact details for every registration. You upload a contact and receive a **`registrantHandle`** (inside a signed *proof-of-contacts voucher*) that `createOrder` consumes in the next step.
+
+There are two ways to get a handle. Pick based on your API key:
+
+|                      | **Option A — Email verification**          | **Option B — Pre-verified upload**                                |
+| -------------------- | ------------------------------------------ | ----------------------------------------------------------------- |
+| API key permission   | `SUBGRAPH` (standard)                      | `SUBGRAPH` + `VERIFIED_CONTACTS_UPLOAD`                           |
+| Email round-trip     | Yes — Doma emails a code to the registrant | No                                                                |
+| Who verifies the email | Doma                                     | You (the integrating registrar/partner)                           |
+| Best for             | Apps registering on behalf of end users    | Registrars/partners who already collect and verify contact details |
+
+Both options return the same shape — a `proofOfContactsVoucher` containing a `registrantHandle`. Save it for [Step 3](#step-3-create-the-order).
+
+### Option A — Email verification (standard key)
+
+Use this when you want Doma to verify the registrant's email. First send a verification code:
 
 ```graphql
 mutation InitEmail($email: String!) {
@@ -103,7 +118,7 @@ mutation InitEmail($email: String!) {
 }
 ```
 
-The recipient receives a short code. Submit it to get a verification **proof** (a token valid for ~30 days):
+The registrant receives a 6-character code (valid 10 minutes). Submit it to get a verification **proof** (a token valid ~30 days):
 
 ```graphql
 mutation CompleteEmail($email: String!, $code: String!) {
@@ -111,11 +126,7 @@ mutation CompleteEmail($email: String!, $code: String!) {
 }
 ```
 
-The mutation returns the proof string — keep it for the next step.
-
-## Step 3 — Upload the registrant contact
-
-Upload the WHOIS contact together with the proof to receive a `registrantHandle`:
+Then upload the WHOIS contact together with the proof to receive the handle:
 
 ```graphql
 mutation UploadContact(
@@ -137,7 +148,7 @@ mutation UploadContact(
 }
 ```
 
-Example `contact` variable (the `email` must match the address you verified):
+Example variables (the `contact.email` **must** match the address you verified):
 
 ```json
 {
@@ -151,15 +162,58 @@ Example `contact` variable (the `email` must match the address you verified):
     "postalCode": "94105",
     "countryCode": "US"
   },
-  "emailVerificationProof": "<proof from step 2>",
+  "emailVerificationProof": "<proof from completeEmailVerification>",
   "networkId": "eip155:97476",
   "registrarIanaId": 3784
 }
 ```
 
-Save the returned `registrantHandle`.
+### Option B — Pre-verified upload (privileged key)
 
-## Step 4 — Create the order
+If you're an integrating registrar or partner that already collects and verifies your customers' contact details, request the `VERIFIED_CONTACTS_UPLOAD` permission on your API key and upload the contact in a single call — no email round-trip:
+
+```graphql
+mutation UploadVerifiedContact(
+  $contact: RegistrantContactInput!
+  $networkId: String!
+  $registrarIanaId: Int!
+) {
+  uploadVerifiedRegistrantContacts(
+    contact: $contact
+    networkId: $networkId
+    registrarIanaId: $registrarIanaId
+  ) {
+    proofOfContactsVoucher {
+      registrantHandle
+    }
+  }
+}
+```
+
+Example variables:
+
+```json
+{
+  "contact": {
+    "name": "Ada Lovelace",
+    "email": "ada@example.com",
+    "phone": "+1.2025550100",
+    "street": "123 Main Street",
+    "city": "San Francisco",
+    "state": "CA",
+    "postalCode": "94105",
+    "countryCode": "US"
+  },
+  "networkId": "eip155:97476",
+  "registrarIanaId": 3784
+}
+```
+
+{% hint style="warning" %}
+`uploadVerifiedRegistrantContacts` asserts that **you** have already verified the contact's email. Only request this permission if you handle that verification yourself; otherwise use Option A. The permission is granted per API key — contact the Doma team to enable it.
+{% endhint %}
+
+## Step 3 — Create the order
 
 Create the order. Doma prices the registration and returns a **signed payment voucher**.
 
@@ -190,7 +244,7 @@ Example `input`:
     "buyer": "eip155:97476:0xYourWalletAddress",
     "domains": [{ "domain": "myname.com", "type": "REGISTRATION", "years": 1 }],
     "registrarIanaId": 3784,
-    "registrantHandle": "<handle from step 3>",
+    "registrantHandle": "<handle from step 2>",
     "selectedPaymentNetworkId": "eip155:97476",
     "selectedPaymentTokenAddress": "0x8725f6FDF6E240C303B4e7A60AD13267Fa04d55C"
   }
@@ -218,7 +272,7 @@ The `voucher` field is a JSON string with the shape:
 USDC amounts map 1:1 to the USD price (`$12.49` → `12490000` at 6 decimals). Native-ETH amounts are the USD price converted at an exchange rate. The voucher is valid for ~24h — if it expires, just create a new order.
 {% endhint %}
 
-## Step 5 — Pay on-chain
+## Step 4 — Pay on-chain
 
 Submit the voucher to the Marketplace contract returned as `paymentContractAddress`. Parse the `voucher` JSON, then:
 
@@ -270,7 +324,7 @@ const { request } = await publicClient.simulateContract({
 const txHash = await walletClient.writeContract(request);
 ```
 
-## Step 6 — Track the order to completion
+## Step 5 — Track the order to completion
 
 Once payment is observed on-chain, the order advances from `VOUCHER_SIGNED` → `PAID` → `COMPLETED`. Poll the order until it settles:
 

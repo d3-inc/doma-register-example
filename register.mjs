@@ -8,7 +8,9 @@
  * Flow:
  *   1. availableDomains(name)               -> available? + USD price
  *   2. domainPricing(domains, REGISTRATION) -> registrar + price + term limits
- *   3. email verification -> uploadRegistrantContacts -> registrantHandle
+ *   3. contact upload -> registrantHandle
+ *        - default: email verification -> uploadRegistrantContacts
+ *        - VERIFIED_CONTACTS_UPLOAD=true: uploadVerifiedRegistrantContacts (privileged key)
  *   4. createOrder(...)                      -> backend-signed payment voucher
  *   5. Marketplace.pay(voucher, signature)  -> pay on-chain (native ETH or USDTEST)
  *   6. poll order(orderId)                  -> VOUCHER_SIGNED -> PAID -> COMPLETED
@@ -54,6 +56,9 @@ const CONFIG = {
   // 'usdtest' (mock USDC, amount == USD price) or 'native' (ETH)
   payment: (env.PAYMENT || 'usdtest').toLowerCase(),
   usdtestAddress: getAddress(env.USDTEST_ADDRESS || '0x8725f6FDF6E240C303B4e7A60AD13267Fa04d55C'),
+  // With a key that has the VERIFIED_CONTACTS_UPLOAD permission, skip Doma's
+  // email verification and upload a contact you've already verified yourself.
+  verifiedUpload: ['1', 'true', 'yes'].includes((env.VERIFIED_CONTACTS_UPLOAD || '').toLowerCase()),
 };
 
 const NETWORK_ID = `eip155:${CONFIG.chainId}`;
@@ -132,6 +137,24 @@ const M_UPLOAD_CONTACT = gql`
   }
 `;
 
+// Privileged alternative to M_UPLOAD_CONTACT: needs the VERIFIED_CONTACTS_UPLOAD
+// permission and no email proof — you attest the contact is already verified.
+const M_UPLOAD_VERIFIED_CONTACT = gql`
+  mutation UploadVerifiedContact(
+    $contact: RegistrantContactInput!
+    $networkId: String!
+    $registrarIanaId: Int!
+  ) {
+    uploadVerifiedRegistrantContacts(
+      contact: $contact
+      networkId: $networkId
+      registrarIanaId: $registrarIanaId
+    ) {
+      proofOfContactsVoucher { registrantHandle }
+    }
+  }
+`;
+
 const M_CREATE_ORDER = gql`
   mutation CreateOrder($input: CreateOrderInput!) {
     createOrder(input: $input) {
@@ -173,8 +196,23 @@ async function resolveYears() {
 }
 
 async function uploadContact() {
-  // ICANN registration needs a verified WHOIS contact. Verify the email, then
-  // upload the contact with the returned proof to get a registrantHandle.
+  // ICANN registration needs a verified WHOIS contact, exchanged for a registrantHandle.
+
+  // Option B — privileged key (VERIFIED_CONTACTS_UPLOAD): you've already verified
+  // the contact's email, so upload it directly. No code prompt.
+  if (CONFIG.verifiedUpload) {
+    const { uploadVerifiedRegistrantContacts } = await client.request(M_UPLOAD_VERIFIED_CONTACT, {
+      contact: CONTACT,
+      networkId: NETWORK_ID,
+      registrarIanaId: CONFIG.registrarIanaId,
+    });
+    const handle = uploadVerifiedRegistrantContacts.proofOfContactsVoucher.registrantHandle;
+    log(`3. contact uploaded as pre-verified (handle ${handle})`);
+    return handle;
+  }
+
+  // Option A — standard key: Doma verifies the email. Send a code, then upload
+  // the contact with the returned proof to get a registrantHandle.
   await client.request(M_INIT_EMAIL, { email: CONTACT.email });
   log(`3. verification code emailed to ${CONTACT.email}`);
 

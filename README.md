@@ -5,12 +5,14 @@ Give it a domain name and a funded wallet — it checks availability, pays, and
 registers, printing each step along the way. Everything is in one file,
 [`register.mjs`](register.mjs).
 
+It's the runnable companion to the **[Domain Registration guide](https://docs.doma.xyz/api-reference/domain-registration)**, which walks through each step (and both contact-upload options) in detail.
+
 ## What you need
 
 - **Node.js 20.12+**
-- A **Doma API key** (standard SUBGRAPH access)
+- A **Doma API key** (standard SUBGRAPH access; a `VERIFIED_CONTACTS_UPLOAD` key is optional — see [Contact upload](#contact-upload))
 - A **wallet** with a little testnet ETH (for gas) and test USDC (for the ~$12 fee)
-- An **email address** you can check — registration sends a verification code to it
+- An **email address** you can check — the default contact flow sends a verification code to it
 
 ## Setup
 
@@ -40,8 +42,22 @@ By default it pays with test USDC. To pay with testnet ETH instead:
 PAYMENT=native node register.mjs myname.com
 ```
 
-During registration it emails a verification code and waits for you to paste it
-back in. Output looks like:
+### Contact upload
+
+ICANN requires verified WHOIS contact details. The script supports both ways to
+provide them:
+
+- **Email verification** (default, standard API key) — Doma emails a code to
+  `REGISTRANT_EMAIL` and the script waits for you to paste it back in.
+- **Pre-verified upload** (privileged API key) — if your key has the
+  `VERIFIED_CONTACTS_UPLOAD` permission, set `VERIFIED_CONTACTS_UPLOAD=true` to
+  upload the contact directly and skip the email code prompt:
+
+  ```bash
+  VERIFIED_CONTACTS_UPLOAD=true node register.mjs myname.com
+  ```
+
+With the default email path, output looks like:
 
 ```
 1. myname.com is available — $12.49
@@ -67,8 +83,9 @@ Everything has a testnet default; override any of these in `.env` (full list in
 | --- | --- | --- |
 | `DOMA_API_KEY` | — | **required** |
 | `PRIVATE_KEY` | — | **required** |
-| `REGISTRANT_EMAIL` | — | **required** — receives the verification code |
+| `REGISTRANT_EMAIL` | — | **required** — WHOIS contact email; receives the verification code on the default path |
 | `PAYMENT` | `usdtest` | `usdtest` (test USDC) or `native` (testnet ETH) |
+| `VERIFIED_CONTACTS_UPLOAD` | unset | set `true` to use the pre-verified upload path (requires a privileged key) |
 | `DOMAIN` / `YEARS` | — / `1` | alternative to passing them as arguments |
 | `REGISTRANT_*` | placeholder | other WHOIS contact fields (name, address, phone) |
 
